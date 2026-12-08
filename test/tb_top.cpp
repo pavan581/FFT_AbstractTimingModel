@@ -257,7 +257,7 @@ SC_MODULE(TbTop) {
             }
 
             std::string err;
-            bool ok = GoldenFFT::compare_rounded(actual, core_goldens[c], 1e-3, &err);
+            bool ok = GoldenFFT::compare_bus<AxiCfg>(actual, core_goldens[c], 1e-3, &err);
             if (!ok) {
                 std::cerr << "  FAIL: Core " << c << " mismatch: " << err << std::endl;
                 all_cores_match = false;
@@ -331,7 +331,7 @@ SC_MODULE(TbTop) {
                 tracers[c]->log_output(actual[i]);
             }
             std::string err;
-            if (!GoldenFFT::compare_rounded(actual, multi_goldens[c], 1e-3, &err)) {
+            if (!GoldenFFT::compare_bus<AxiCfg>(actual, multi_goldens[c], 1e-3, &err)) {
                 std::cerr << "  FAIL: Multi-block mismatch on Core " << c << ": " << err << std::endl;
                 all_ok = false;
                 test_failures++;
@@ -345,9 +345,9 @@ SC_MODULE(TbTop) {
 
     // SCENARIO 3: Dynamic timing reconfiguration
     void test_scenario_3_timing_reconfig() {
-        std::cout << "\n[Test 3] Dynamic Timing Reconfiguration (T1=4, T2=1) + Value Check..." << std::endl;
+        std::cout << "\n[Test 3] Dynamic Timing Reconfiguration (T1=4, T2=1, T3=2) + Value Check..." << std::endl;
 
-        top_sys.set_timing_parameters(4, 1, 1);
+        top_sys.set_timing_parameters(4, 1, 2);
 
         for (int c = 0; c < NUM_CORES; ++c) {
             unsigned int base_word = (0x8000 + c * 0x1000) / bytesPerBeat;
@@ -390,13 +390,14 @@ SC_MODULE(TbTop) {
                 actual[i] = unpack_complex<AxiCfg>(mems[c].read_word(out_word + i));
             }
             std::string err;
-            if (!GoldenFFT::compare_rounded(actual, golden, 1e-3, &err)) {
+            if (!GoldenFFT::compare_bus<AxiCfg>(actual, golden, 1e-3, &err)) {
+                std::cerr << "  FAIL: Core " << c << " mismatch: " << err << std::endl;
                 values_ok = false;
                 test_failures++;
             }
         }
 
-        std::cout << "  Reconfigured (T1=4, T2=1) completed in " << total_dur << " cycles." << std::endl;
+        std::cout << "  Reconfigured (T1=4, T2=1, T3=2) completed in " << total_dur << " cycles." << std::endl;
 
         if (values_ok) {
             std::cout << "  PASS: Dynamic timing reconfig verified with accurate Golden FFT values!" << std::endl;
@@ -501,7 +502,7 @@ SC_MODULE(TbTop) {
             }
 
             std::string err;
-            if (!GoldenFFT::compare_rounded(actual, golden, 1e-3, &err)) {
+            if (!GoldenFFT::compare_bus<AxiCfg>(actual, golden, 1e-3, &err)) {
                 std::cerr << "  FAIL: Core " << c << " output mismatch after reset recovery: " << err << std::endl;
                 all_ok = false;
                 test_failures++;

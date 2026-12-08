@@ -11,27 +11,33 @@ In system-level timing analysis and architectural exploration, modeling the exac
 This project provides an **Abstract Timing Model** for the FFT processing subsystem where:
 - The AXI4 bus interfaces, DMA controller state machines, MatchLib Channels, and multi-core interleaving are preserved.
 - The FFT core uses internal block buffering and standard FFT algorithms to produce mathematically accurate frequency spectra.
-- Precise, configurable timing behavior is modeled using two key variables:
+- Precise, configurable timing behavior is modeled using three key variables:
   - **`FIRST_SAMPLE_LATENCY` ($T_1$)**: Clock cycles elapsed from the moment all $N$ input samples of a block have arrived into the input buffer until the first output sample is produced and available.
   - **`INTER_SAMPLE_GAP` ($T_2$)**: Clock cycles inserted as a gap/delay between consecutive output samples during the output streaming phase.
+  - **`OUTPUT_HOLD_CYCLES` ($T_3$)**: Clock cycles each output sample occupies the output port (hold time).
 
 ---
 
-## 2. Timing Variables ($T_1$, $T_2$)
+## 2. Timing Variables ($T_1$, $T_2$, $T_3$)
 
 | Variable | Suitable Name | Description |
 |---|---|---|
 | **$T_1$** | `FIRST_SAMPLE_LATENCY` | Execution latency / delay in clock cycles after receiving all $N$ inputs before sample 0 is pushed. |
-| **$T_2$** | `INTER_SAMPLE_GAP` | Inter-sample interval / delay in clock cycles between subsequent samples ($k$ and $k+1$). |
+| **$T_2$** | `INTER_SAMPLE_GAP` | Idle clock cycles between the end of sample $k$'s hold and the start of sample $k+1$. |
+| **$T_3$** | `OUTPUT_HOLD_CYCLES` | Hold time: cycles each output sample occupies the port (default 1, minimum 1). |
+
+Each output sample is transferred **exactly once** (one val/rdy handshake), so a consumer always receives exactly $N$ samples per block regardless of $T_3$. The port is then held for the remaining $T_3 - 1$ cycles. Without backpressure, the output cadence is:
+
+$$t_{k+1} = t_k + T_3 + T_2, \qquad t_0 = t_{\text{last input}} + T_1$$
 
 Both variables can be set:
 1. Statically via C++ template parameters:
    ```cpp
-   FFTTimed<N_SIZE, FIRST_SAMPLE_LATENCY, INTER_SAMPLE_GAP> fft;
+   FFTTimed<N_SIZE, FIRST_SAMPLE_LATENCY, INTER_SAMPLE_GAP, OUTPUT_HOLD_CYCLES> fft;
    ```
 2. Dynamically at runtime:
    ```cpp
-   fft.set_timing_parameters(t1, t2);
+   fft.set_timing_parameters(t1, t2, t3);   // also on Core and Top (applies to all cores)
    ```
 
 ---
@@ -51,8 +57,8 @@ Both variables can be set:
 |   |   (Connections Chan)  |     |   (Connections Chan)  |     |  (Connections Chan) |   |
 |   |           |           |     |           |           |     |          |          |   |
 |   | +---------v---------+ |     | +---------v---------+ |     | +--------v--------+ |   |
-|   | | FFTTimed (fft.h)  | |     | | FFTTimed (fft.h)  | |     | | FFTTimed (fft.h)| |   |
-|   | | (T1, T2, T3)       | |     | | (T1, T2, T3)       | |     | | (T1, T2, T3)   | |   |
+|   | | FFTTimed          | |     | | FFTTimed          | |     | | FFTTimed        | |   |
+|   | | (T1, T2, T3)      | |     | | (T1, T2, T3)      | |     | | (T1, T2, T3)    | |   |
 |   | +-------------------+ |     | +-------------------+ |     | +-----------------+ |   |
 |   +-----------|-----------+     +-----------|-----------+     +----------|----------+   |
 |               |                             |                            |              |
@@ -64,6 +70,9 @@ Both variables can be set:
          +------------+                +------------+               +------------+
 ```
 
+`Top` exposes one AXI4 read/write master pair per core. The memories (one per core in
+`tb_top.cpp`) belong to the testbench, not to `Top`.
+
 ### Modules
 1. **`FFTTimed` (`src/fft_timed.h`)**:
    - Internal input and output sample storage (`in_buffer`, `out_buffer`) allocated as class member variables at module construction time, accurately modeling hardware SRAM/register storage.
@@ -71,17 +80,22 @@ Both variables can be set:
    - Computes canonical Discrete Fourier Transform (DFT) using standard C++ `std::complex` arithmetic in zero simulation time (abstract behavioral execution).
    - Enforces exact $T_1$ (`FIRST_SAMPLE_LATENCY`) clock cycles of pipeline latency from the last input sample to the first output sample.
    - Streams subsequent output samples with an exact gap of $T_2$ (`INTER_SAMPLE_GAP`) clock cycles.
-   - Holds each output sample available / valid for exactly $T_3$ (`OUTPUT_HOLD_CYCLES`) clock cycles.
+   - Transfers each output sample once and holds the output port for $T_3$ (`OUTPUT_HOLD_CYCLES`) clock cycles (hold time, not duplication).
 2. **`DMA` (`src/dma.h`)**:
    - Manages AXI4 master read (`ar`, `r`) and write (`aw`, `w`, `b`) ports.
    - Supports multi-burst transfers ($> 256$ beats per transaction).
    - Coordinates `IDLE -> RUN -> FINISHED -> IDLE` state machine.
+   - Zero-pads the input to a multiple of $N$, writes results to `base_addr + padded_len * bytesPerBeat`, and discards outputs that come from padding.
 3. **`Core` (`src/core.h`)**:
    - Ties together DMA and FFTTimed using MatchLib `Combinational<complex_t>` channels.
 4. **`Top` (`src/top.h`)**:
    - Coordinates multiple cores with `HOP_SIZE` staggered starts to optimize memory bus bandwidth.
 5. **`Memory` (`src/memory.h`)**:
    - AXI4 slave dual-port SRAM model for verification.
+6. **`fft_types.h`**:
+   - `complex_t` and the AXI word format:
+     - 64-bit bus: `[63:32]` real, `[31:0]` imag, each IEEE-754 float32 (integers exact up to $2^{24}$, outputs keep ~7 significant digits).
+     - 32-bit bus: `[31:16]` real, `[15:0]` imag, each a signed 16-bit integer (rounded and saturated).
 
 ---
 
@@ -95,7 +109,7 @@ Comprehensive testbenches are provided for every module:
   - Scenario 4: Multi-frame consecutive processing.
   - Scenario 5: Consumer backpressure handling.
   - Scenario 6: Mathematical verification (Impulse, DC, Sine).
-  - Scenario 7: Output hold time verification ($T_3$ hold cycles).
+  - Scenario 7: Output hold time verification ($T_3$: single transfer per sample, cadence $T_3+T_2$, no duplicate beats).
   - Scenario 8: Asynchronous reset & clean state recovery.
 - **`test/tb_dma.cpp`**: Unit tests for DMA:
   - Scenario 1: Basic block transfer and loopback.
@@ -108,11 +122,11 @@ Comprehensive testbenches are provided for every module:
   - Scenario 2: Multi-block continuous processing (e.g. 64 samples).
   - Scenario 3: Dynamic timing parameter variation ($T_1, T_2$).
   - Scenario 4: Frequency spectrum verification against tone.
-  - Scenario 5: Active Core reset & clean recovery with $T_3$ hold timing.
+  - Scenario 5: Active Core reset & clean recovery with $T_3 = 3$ hold timing.
 - **`test/tb_top.cpp`**: Top-level multi-core tests:
   - Scenario 1: Staggered dispatch with `HOP_SIZE`.
   - Scenario 2: Distributed multi-block workload across all cores.
-  - Scenario 3: Dynamic timing reconfiguration ($T_1, T_2, T_3$).
+  - Scenario 3: Dynamic timing reconfiguration ($T_1=4, T_2=1, T_3=2$).
   - Scenario 4: Top-level asynchronous reset & clean recovery.
 
 ---

@@ -50,18 +50,13 @@ SC_MODULE(Memory) {
         }
     }
 
-    // Read channel process
+    // Read channel process (reset handled by async_reset_signal_is: the thread
+    // restarts from the top whenever rst_n is asserted)
     void read_port_process() {
         read_port.reset();
         wait();
 
         while (true) {
-            if (!rst_n.read()) {
-                read_port.reset();
-                wait();
-                continue;
-            }
-
             typename axi4<AxiCfg>::AddrPayload req;
             if (read_port.ar.PopNB(req)) {
                 unsigned int addr = req.addr;
@@ -90,12 +85,6 @@ SC_MODULE(Memory) {
         wait();
 
         while (true) {
-            if (!rst_n.read()) {
-                write_port.reset();
-                wait();
-                continue;
-            }
-
             typename axi4<AxiCfg>::AddrPayload req;
             if (write_port.aw.PopNB(req)) {
                 unsigned int addr = req.addr;

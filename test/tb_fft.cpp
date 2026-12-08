@@ -181,9 +181,9 @@ SC_MODULE(TbFFT) {
         }
     }
 
-    void run_concurrent_transfer(const std::vector<complex_t>& stimulus, int initial_stall = 0, int hold_cycles = 1) {
+    void run_concurrent_transfer(const std::vector<complex_t>& stimulus, int initial_stall = 0) {
         test_stimulus = stimulus;
-        samples_to_consume = stimulus.size() * hold_cycles;
+        samples_to_consume = stimulus.size();
         consumer_initial_stall = initial_stall;
         output_valid_cycles.clear();
         start_producer_event.notify();
@@ -466,7 +466,7 @@ SC_MODULE(TbFFT) {
     void test_scenario_7_t3_output_hold() {
         const int t1_test = 6;
         const int t2_test = 2;
-        const int t3_test = 3; // Output value held for 3 clock cycles
+        const int t3_test = 3; // Each output sample occupies the port for 3 clock cycles
         std::cout << "\n[Test 7] Output Hold Time Verification (T1=" << t1_test
                   << ", T2=" << t2_test << ", T3=" << t3_test << ") + Value Check..." << std::endl;
         dut.set_timing_parameters(t1_test, t2_test, t3_test);
@@ -475,8 +475,9 @@ SC_MODULE(TbFFT) {
         for (int i = 0; i < N; ++i) stimulus[i] = complex_t(i + 2, (i + 1) * -1.5);
         std::vector<complex_t> golden = GoldenFFT::compute(stimulus);
 
-        // Consume all N * t3_test output beats produced by FFTTimed
-        run_concurrent_transfer(stimulus, 0, t3_test);
+        // Hold time is NOT duplication: exactly N transfers are expected, so ask for N
+        // and then check that no extra beats follow.
+        run_concurrent_transfer(stimulus);
 
         int first_output_start_cycle = output_valid_cycles[0];
         int idle_t1 = first_output_start_cycle - last_input_end_cycle;
@@ -485,55 +486,42 @@ SC_MODULE(TbFFT) {
             test_failures++;
         }
 
-        // 1. T3 hold cycles verification:
-        // Each sample is held across t3_test consecutive clock cycles (gap of 1 cycle between hold beats)
-        bool hold_ok = true;
-        for (int i = 0; i < N; ++i) {
-            for (int r = 1; r < t3_test; ++r) {
-                int cycle_diff = output_valid_cycles[i * t3_test + r] - output_valid_cycles[i * t3_test + r - 1];
-                if (cycle_diff != 1) {
-                    std::cerr << "  FAIL: Sample " << i << " hold beat " << r
-                              << " was " << cycle_diff << " cycles apart, expected 1 (consecutive hold)" << std::endl;
-                    hold_ok = false;
-                    test_failures++;
-                }
-            }
-        }
-
-        // 2. T2 inter-sample gap verification:
-        // Between the last beat of sample (i-1) and the first beat of sample i, idle gap is T2
-        bool t2_ok = true;
+        // 1. Cadence: sample i starts T3 (hold) + T2 (idle gap) cycles after sample i-1
+        bool cadence_ok = true;
         for (int i = 1; i < N; ++i) {
-            int idle_gap = output_valid_cycles[i * t3_test] - output_valid_cycles[i * t3_test - 1] - 1;
-            if (idle_gap != t2_test) {
-                std::cerr << "  FAIL: Gap between sample " << (i - 1) << " and " << i
-                          << " was " << idle_gap << " idle cycles, expected T2=" << t2_test << std::endl;
-                t2_ok = false;
+            int spacing = output_valid_cycles[i] - output_valid_cycles[i - 1];
+            if (spacing != t3_test + t2_test) {
+                std::cerr << "  FAIL: Sample " << (i - 1) << " -> " << i << " spacing was " << spacing
+                          << " cycles, expected T3+T2=" << (t3_test + t2_test) << std::endl;
+                cadence_ok = false;
                 test_failures++;
             }
         }
 
-        // 3. Mathematical correctness check across all hold beats
-        bool values_ok = true;
-        for (int i = 0; i < N; ++i) {
-            for (int r = 0; r < t3_test; ++r) {
-                const complex_t& actual = captured_output[i * t3_test + r];
-                const complex_t& expected = golden[i];
-                if (std::abs(actual.real - expected.real) > 1e-4 || std::abs(actual.imag - expected.imag) > 1e-4) {
-                    std::cerr << "  FAIL: Sample " << i << " beat " << r << " mismatch: expected ("
-                              << expected.real << ", " << expected.imag << "), got ("
-                              << actual.real << ", " << actual.imag << ")" << std::endl;
-                    values_ok = false;
-                    test_failures++;
-                    break;
-                }
+        // 2. No duplicate transfers: out.val must stay low for the remaining hold
+        //    cycles and gap after the last sample.
+        bool no_dup = true;
+        for (int c = 0; c < t3_test + t2_test + 2; ++c) {
+            wait();
+            if (dut.out_data.val.read()) {
+                std::cerr << "  FAIL: Extra out.val beat after last sample (hold must not duplicate)" << std::endl;
+                no_dup = false;
+                test_failures++;
+                break;
             }
-            if (!values_ok) break;
         }
 
-        if (idle_t1 == t1_test && hold_ok && t2_ok && values_ok) {
-            std::cout << "  PASS: T3=" << t3_test << " output hold cycles, T2=" << t2_test
-                      << " idle gaps, and all Golden FFT values verified across all hold cycles!" << std::endl;
+        // 3. Mathematical correctness: exactly N values, one per bin
+        std::string err_msg;
+        bool values_ok = GoldenFFT::compare(captured_output, golden, 1e-4, &err_msg);
+        if (!values_ok) {
+            std::cerr << "  FAIL: Value mismatch: " << err_msg << std::endl;
+            test_failures++;
+        }
+
+        if (idle_t1 == t1_test && cadence_ok && no_dup && values_ok) {
+            std::cout << "  PASS: " << N << " single transfers, each holding the port for T3=" << t3_test
+                      << " cycles, T2=" << t2_test << " idle gaps, Golden FFT values verified!" << std::endl;
         }
 
         // Restore default timing parameters

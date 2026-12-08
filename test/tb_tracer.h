@@ -28,7 +28,6 @@ private:
     static bool compare_impl(const std::vector<complex_t>& actual,
                              const std::vector<complex_t>& golden,
                              double tol,
-                             bool round_golden,
                              std::string* err_msg) {
         if (actual.size() != golden.size()) {
             if (err_msg) {
@@ -39,8 +38,8 @@ private:
         }
 
         for (size_t i = 0; i < actual.size(); ++i) {
-            double g_r = round_golden ? std::round(golden[i].real) : golden[i].real;
-            double g_i = round_golden ? std::round(golden[i].imag) : golden[i].imag;
+            double g_r = golden[i].real;
+            double g_i = golden[i].imag;
             double diff_r = std::abs(actual[i].real - g_r);
             double diff_i = std::abs(actual[i].imag - g_i);
             if (diff_r > tol || diff_i > tol) {
@@ -82,15 +81,21 @@ public:
                         const std::vector<complex_t>& golden,
                         double tol = 1e-4,
                         std::string* err_msg = nullptr) {
-        return compare_impl(actual, golden, tol, false, err_msg);
+        return compare_impl(actual, golden, tol, err_msg);
     }
 
-    // Rounded comparison (for integer-packed AXI words read from memory)
-    static bool compare_rounded(const std::vector<complex_t>& actual,
-                                const std::vector<complex_t>& golden,
-                                double tol = 1e-3,
-                                std::string* err_msg = nullptr) {
-        return compare_impl(actual, golden, tol, true, err_msg);
+    // Bus-format comparison (for AXI words read back from memory): the golden
+    // values are passed through the same pack/unpack quantization as the DUT.
+    template<typename AxiCfg>
+    static bool compare_bus(const std::vector<complex_t>& actual,
+                            const std::vector<complex_t>& golden,
+                            double tol = 1e-3,
+                            std::string* err_msg = nullptr) {
+        std::vector<complex_t> quantized(golden.size());
+        for (size_t i = 0; i < golden.size(); ++i) {
+            quantized[i] = bus_quantize<AxiCfg>(golden[i]);
+        }
+        return compare_impl(actual, quantized, tol, err_msg);
     }
 };
 

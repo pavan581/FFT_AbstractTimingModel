@@ -8,16 +8,19 @@
  *     sample completes before the first output sample becomes valid.
  *   - INTER_SAMPLE_GAP     (T2): Clock cycles of idle gap between consecutive
  *     output samples (idle time between sample valid pulses).
- *   - OUTPUT_HOLD_CYCLES   (T3): Clock cycles defining how long each output value
- *     should be available / valid.
+ *   - OUTPUT_HOLD_CYCLES   (T3): Clock cycles each output sample occupies the output
+ *     port (its hold time). The sample is transferred exactly ONCE (single val/rdy
+ *     handshake); the port then stays reserved for the remaining T3-1 cycles before
+ *     the T2 gap begins. Downstream consumers therefore see exactly N samples per block.
  *
  * Timing Behavior:
  *   - Consumes N complex input samples sequentially via in_data (Connections channel).
  *   - Computes FFT in 0 simulation time using canonical standard C++ complex arithmetic.
  *   - Waits exactly T1 (FIRST_SAMPLE_LATENCY) idle clock cycles after the last input sample is received.
- *   - Streams each output sample on out_data (Connections channel: val/rdy/msg), holding each
- *     output value available for exactly T3 (OUTPUT_HOLD_CYCLES) clock cycles.
+ *   - Streams each output sample on out_data (Connections channel: val/rdy/msg) with a single
+ *     handshake, then holds the output slot for T3 (OUTPUT_HOLD_CYCLES) cycles in total.
  *   - Inserts exactly T2 (INTER_SAMPLE_GAP) idle clock cycles between consecutive output values.
+ *   - Output cadence (no backpressure): start of sample k+1 = start of sample k + T3 + T2.
  */
 
 #ifndef FFT_TIMED_H
@@ -107,6 +110,16 @@ SC_MODULE(FFTTimed) {
     }
 
 private:
+    // Transfer one output sample exactly once, then hold the output slot so the
+    // sample occupies T3 (OUTPUT_HOLD_CYCLES) clock cycles in total.
+    void emit_sample(const complex_t& sample) {
+        out_data.Push(sample);
+        total_samples_out++;
+        for (int c = 0; c < output_hold_cycles; ++c) {
+            wait();
+        }
+    }
+
     void process_thread() {
         in_data.Reset();
         out_data.Reset();
@@ -130,23 +143,15 @@ private:
                 wait();
             }
 
-            // Step 4: Stream first output sample (available for T3 clock cycles)
-            total_samples_out++;
-            for (int c = 0; c < output_hold_cycles; ++c) {
-                out_data.Push(out_buffer[0]);
-                wait();
-            }
+            // Step 4: Stream first output sample (one transfer, slot held for T3 cycles)
+            emit_sample(out_buffer[0]);
 
             // Step 5: Stream remaining samples with exactly T2 idle cycles between them
             for (int i = 1; i < N_SIZE; ++i) {
                 for (int c = 0; c < inter_sample_gap; ++c) {
                     wait();
                 }
-                total_samples_out++;
-                for (int c = 0; c < output_hold_cycles; ++c) {
-                    out_data.Push(out_buffer[i]);
-                    wait();
-                }
+                emit_sample(out_buffer[i]);
             }
 
             total_blocks_processed++;

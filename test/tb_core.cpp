@@ -231,7 +231,7 @@ SC_MODULE(TbCore) {
         }
 
         std::string err;
-        bool match = GoldenFFT::compare_rounded(actual, golden, 1e-3, &err);
+        bool match = GoldenFFT::compare_bus<AxiCfg>(actual, golden, 1e-3, &err);
         if (match) {
             std::cout << "  PASS: End-to-end memory output matches Golden FFT across all " << N << " bins!" << std::endl;
         } else {
@@ -283,7 +283,7 @@ SC_MODULE(TbCore) {
         }
 
         std::string err;
-        bool mb_ok = GoldenFFT::compare_rounded(all_actual, all_golden, 1e-3, &err);
+        bool mb_ok = GoldenFFT::compare_bus<AxiCfg>(all_actual, all_golden, 1e-3, &err);
         if (mb_ok) {
             std::cout << "  PASS: Multi-block 64-sample FFT verified across all 4 frames against Golden FFT!" << std::endl;
         } else {
@@ -325,7 +325,7 @@ SC_MODULE(TbCore) {
             actual_A[i] = unpack_complex<AxiCfg>(mem.read_word(base_word + N + i));
         }
         std::string err_A;
-        bool val_A_ok = GoldenFFT::compare_rounded(actual_A, golden, 1e-3, &err_A);
+        bool val_A_ok = GoldenFFT::compare_bus<AxiCfg>(actual_A, golden, 1e-3, &err_A);
 
         // Test configuration B: T1=24, T2=5 (Slow)
         core.set_timing_parameters(24, 5);
@@ -347,7 +347,7 @@ SC_MODULE(TbCore) {
             actual_B[i] = unpack_complex<AxiCfg>(mem.read_word(base_word + N + i));
         }
         std::string err_B;
-        bool val_B_ok = GoldenFFT::compare_rounded(actual_B, golden, 1e-3, &err_B);
+        bool val_B_ok = GoldenFFT::compare_bus<AxiCfg>(actual_B, golden, 1e-3, &err_B);
 
         std::cout << "  Config A (T1=4, T2=0) duration:  " << duration_A << " cycles." << std::endl;
         std::cout << "  Config B (T1=24, T2=5) duration: " << duration_B << " cycles." << std::endl;
@@ -392,7 +392,7 @@ SC_MODULE(TbCore) {
         }
 
         std::string err;
-        bool tone_ok = GoldenFFT::compare_rounded(actual, golden, 1e-3, &err);
+        bool tone_ok = GoldenFFT::compare_bus<AxiCfg>(actual, golden, 1e-3, &err);
 
         // Find peak bin in actual output
         int max_bin = 0;
@@ -459,7 +459,7 @@ SC_MODULE(TbCore) {
         }
         std::vector<complex_t> golden = GoldenFFT::compute(rec_in);
 
-        core.set_timing_parameters(6, 2, 1); // T1=6, T2=2, T3=1
+        core.set_timing_parameters(6, 2, 3); // T1=6, T2=2, T3=3 (hold, not duplicate)
         base_addr.write(rec_base);
         num_samples.write(N);
         start.write(true);
@@ -486,7 +486,7 @@ SC_MODULE(TbCore) {
         }
 
         std::string err;
-        bool val_ok = GoldenFFT::compare_rounded(actual, golden, 1e-3, &err);
+        bool val_ok = GoldenFFT::compare_bus<AxiCfg>(actual, golden, 1e-3, &err);
         if (val_ok) {
             std::cout << "  PASS: Core cleanly recovered from reset and verified with T3 timing!" << std::endl;
         } else {
