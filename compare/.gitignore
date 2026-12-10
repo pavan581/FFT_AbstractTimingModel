@@ -1,0 +1,5 @@
+# Source code of the other models, downloaded by models/fetch.sh
+models/*/
+# Compiled testbenches, generated RTL and stimulus files
+build/
+__pycache__/
